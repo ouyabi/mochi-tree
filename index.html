@@ -1711,7 +1711,7 @@
       </svg>
     </button>
 
-    <button id="photoUploadBtn" class="glass-glyph-btn" type="button" aria-label="Upload Artwork">
+    <button id="photoUploadBtn" class="glass-glyph-btn" type="button" aria-label="Upload Photos" title="上传照片（替换树上的拍立得）">
       <svg viewBox="0 0 24 24">
         <rect x="3" y="3" width="18" height="18" rx="3"/>
         <circle cx="8.5" cy="8.5" r="1.5"/>
@@ -3632,12 +3632,71 @@
       const photoCards = [];
       const photoHitMeshes = [];
       let nextUploadSlot = 0;
+      const POLAROID_COUNT = 7;
+      const POLAROID_ASSET_BASE = './assets/polaroids/';
+
+      // Build a classic instant-film card. Uploaded photos are fitted in full;
+      // a softly blurred fill occupies any unused space in the square photo window.
+      function createPolaroidCanvas(img) {
+        const cvs = document.createElement('canvas');
+        cvs.width = 512;
+        cvs.height = 570;
+        const c = cvs.getContext('2d');
+
+        c.save();
+        c.shadowColor = 'rgba(0, 0, 0, 0.22)';
+        c.shadowBlur = 14;
+        c.shadowOffsetY = 7;
+        c.fillStyle = '#fffdf8';
+        c.fillRect(16, 12, 480, 546);
+        c.restore();
+
+        const x = 38;
+        const y = 38;
+        const size = 436;
+        c.save();
+        c.beginPath();
+        c.rect(x, y, size, size);
+        c.clip();
+
+        const coverScale = Math.max(size / img.width, size / img.height);
+        const coverW = img.width * coverScale;
+        const coverH = img.height * coverScale;
+        c.filter = 'blur(18px)';
+        c.globalAlpha = 0.58;
+        c.drawImage(img, x + (size - coverW) * 0.5, y + (size - coverH) * 0.5, coverW, coverH);
+        c.filter = 'none';
+        c.globalAlpha = 1;
+        c.fillStyle = 'rgba(255, 252, 246, 0.20)';
+        c.fillRect(x, y, size, size);
+
+        // Contain rather than crop: the complete original photo remains visible.
+        const containScale = Math.min(size / img.width, size / img.height);
+        const drawW = img.width * containScale;
+        const drawH = img.height * containScale;
+        c.drawImage(img, x + (size - drawW) * 0.5, y + (size - drawH) * 0.5, drawW, drawH);
+        c.restore();
+
+        c.strokeStyle = 'rgba(90, 75, 55, 0.12)';
+        c.lineWidth = 1.5;
+        c.strokeRect(x + 0.75, y + 0.75, size - 1.5, size - 1.5);
+        return cvs;
+      }
 
       function makeAbstractPaletteArt(idx) {
         const cvs = document.createElement('canvas');
-        cvs.width = 256;
-        cvs.height = 256;
+        cvs.width = 512;
+        cvs.height = 570;
         const c = cvs.getContext('2d');
+
+        c.save();
+        c.shadowColor = 'rgba(0, 0, 0, 0.22)';
+        c.shadowBlur = 14;
+        c.shadowOffsetY = 7;
+        c.fillStyle = '#fffdf8';
+        c.fillRect(16, 12, 480, 546);
+        c.restore();
+
         const pals = [
           ['#131626', '#242942', '#f8ce46', '#65c47b'],
           ['#0b2226', '#154448', '#65c47b', '#efe0c2'],
@@ -3645,15 +3704,18 @@
           ['#1c160f', '#3d2c19', '#ec9e38', '#efe0c2']
         ];
         const pal = pals[idx % pals.length];
-        const g = c.createLinearGradient(0, 0, 0, 256);
+        const x = 38;
+        const y = 38;
+        const size = 436;
+        const g = c.createLinearGradient(x, y, x, y + size);
         g.addColorStop(0, pal[0]);
         g.addColorStop(1, pal[1]);
         c.fillStyle = g;
-        c.fillRect(0, 0, 256, 256);
+        c.fillRect(x, y, size, size);
         for (let k = 0; k < 22; k++) {
           c.fillStyle = k % 2 === 0 ? `${pal[2]}44` : `${pal[3]}33`;
           c.beginPath();
-          c.arc((k * 59) % 256, (k * 43) % 256, 8 + (k % 7) * 5, 0, Math.PI * 2);
+          c.arc(x + (k * 97) % size, y + (k * 71) % size, 8 + (k % 7) * 5, 0, Math.PI * 2);
           c.fill();
         }
         const tex = new THREE.CanvasTexture(cvs);
@@ -3661,30 +3723,72 @@
         return tex;
       }
 
-      for (let i = 0; i < 8; i++) {
+      function loadPolaroidTexture(idx, material) {
+        const fileName = `polaroid_${String(idx + 1).padStart(2, '0')}.webp`;
+        new THREE.TextureLoader().load(
+          POLAROID_ASSET_BASE + fileName,
+          (texture) => {
+            if (material.userData.userUploaded) {
+              texture.dispose();
+              return;
+            }
+            texture.encoding = THREE.sRGBEncoding;
+            texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            const oldTexture = material.map;
+            material.map = texture;
+            material.needsUpdate = true;
+            if (oldTexture) oldTexture.dispose();
+          },
+          undefined,
+          () => {
+            // Keep the built-in Polaroid placeholder if the optional photo file is not present yet.
+          }
+        );
+      }
+
+      const polaroidTilts = [-0.055, 0.038, -0.025, 0.052, -0.042, 0.030, -0.018];
+
+      for (let i = 0; i < POLAROID_COUNT; i++) {
         const root = new THREE.Group();
         scene.add(root);
 
-        const frame = new THREE.Mesh(
-          new THREE.BoxGeometry(0.90, 0.90, 0.032),
-          new THREE.MeshStandardMaterial({ color: 0xf5cf76, metalness: 0.78, roughness: 0.24 })
+        const cardFace = new THREE.Group();
+        cardFace.rotation.z = polaroidTilts[i];
+        root.add(cardFace);
+
+        const goldEdge = new THREE.Mesh(
+          new THREE.BoxGeometry(0.92, 1.02, 0.045),
+          new THREE.MeshStandardMaterial({ color: 0xd8c39a, metalness: 0.42, roughness: 0.42 })
         );
-        root.add(frame);
+        const paperBacking = new THREE.Mesh(
+          new THREE.BoxGeometry(0.90, 1.00, 0.040),
+          new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.82 })
+        );
+        paperBacking.position.z = 0.002;
+        cardFace.add(goldEdge, paperBacking);
 
-        const photoMat = new THREE.MeshBasicMaterial({ map: makeAbstractPaletteArt(i) });
-        const front = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.78), photoMat);
-        front.position.z = 0.019;
-        const back = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.78), photoMat);
+        const photoMat = new THREE.MeshBasicMaterial({
+          map: makeAbstractPaletteArt(i),
+          transparent: true,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        photoMat.userData.userUploaded = false;
+
+        const front = new THREE.Mesh(new THREE.PlaneGeometry(0.90, 1.003), photoMat);
+        front.position.z = 0.024;
+        const back = new THREE.Mesh(new THREE.PlaneGeometry(0.90, 1.003), photoMat);
         back.rotation.y = Math.PI;
-        back.position.z = -0.019;
-        root.add(front, back);
+        back.position.z = -0.024;
+        cardFace.add(front, back);
+        loadPolaroidTexture(i, photoMat);
 
-        const hit = new THREE.Mesh(new THREE.BoxGeometry(1.02, 1.02, 0.2), hitHiddenMat);
-        root.add(hit);
+        const hit = new THREE.Mesh(new THREE.BoxGeometry(1.02, 1.18, 0.20), hitHiddenMat);
+        cardFace.add(hit);
 
-        const hNorm = 0.16 + (i / 8) * 0.68;
+        const hNorm = 0.16 + (i / (POLAROID_COUNT - 1)) * 0.68;
         const treeSlot = getSpiralPoint(hNorm, i * 2.1 + 0.8).multiplyScalar(0.91);
-        const galAng = (i / 8) * Math.PI * 2;
+        const galAng = (i / POLAROID_COUNT) * Math.PI * 2;
         const nebulaSlot = new THREE.Vector3(Math.cos(galAng) * 3.45, 2.8 + (i % 3) * 0.85, Math.sin(galAng) * 3.45);
 
         const cardObj = { index: i, root, photoMat, treeSlot, nebulaSlot, curScale: 0.20 };
@@ -4667,16 +4771,13 @@
           reader.onload = (ev) => {
             const img = new Image();
             img.onload = () => {
-              const cvs = document.createElement('canvas');
-              cvs.width = 512;
-              cvs.height = 512;
-              const c = cvs.getContext('2d');
-              const side = Math.min(img.width, img.height);
-              c.drawImage(img, (img.width - side) * 0.5, (img.height - side) * 0.5, side, side, 0, 0, 512, 512);
+              const cvs = createPolaroidCanvas(img);
               const tex = new THREE.CanvasTexture(cvs);
               tex.encoding = THREE.sRGBEncoding;
               const card = photoCards[nextUploadSlot % photoCards.length];
               nextUploadSlot += 1;
+              card.photoMat.userData.userUploaded = true;
+              if (card.photoMat.map) card.photoMat.map.dispose();
               card.photoMat.map = tex;
               card.photoMat.needsUpdate = true;
               if (idx === 0) {
